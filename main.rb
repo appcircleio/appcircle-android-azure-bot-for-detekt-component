@@ -2,31 +2,23 @@ require 'json'
 require 'net/http'
 require 'uri'
 require 'base64'
-require 'nokogiri'
+begin
+    require 'nokogiri'
+rescue LoadError
+end
 
 def get_env_variable(key)
     return (ENV[key] != nil && ENV[key] !="") ? ENV[key] : abort("Missing #{key}.")
 end
 
-$organization_name = get_env_variable('AC_AZURE_ORG_NAME')
-$project_name = get_env_variable('AC_AZURE_PROJECT_NAME')
-$repository = get_env_variable('AC_AZURE_REPO_NAME')
-$base_url = get_env_variable('AC_AZURE_BASE_URL')
-$azure_api_version = get_env_variable('AC_AZURE_API_VERSION')
-azure_api_key = get_env_variable('AC_AZURE_API_KEY')
-$basic_token = "Basic #{Base64.strict_encode64(":#{azure_api_key}")}"
-
-$ac_pr_number = get_env_variable('AC_PULL_NUMBER')
-detekt_file_path = get_env_variable('AC_DETEKT_FILE_PATH')
-ac_build_profile_id = get_env_variable('AC_BUILD_PROFILE_ID')
-ac_domain_name = get_env_variable('AC_DOMAIN_NAME')
-$ac_build_profile_url = "https://#{ac_domain_name}/build/detail/#{ac_build_profile_id}"
-detekt_html = File.read(detekt_file_path)
-$doc_detekt = Nokogiri::HTML::Document.parse(detekt_html)
 $json_content = "application/json"
 
 def extract_total_findings()
-    findings_num = $doc_detekt.at_xpath('//h2[text()="Findings"]/following-sibling::div').text[/Total: (\d[\d,]*)/, 1].gsub(',', '').to_i
+    findings_section = $doc_detekt.at_xpath('//h2[text()="Findings"]/following-sibling::div')
+    raise "Could not find the 'Findings' section in the Detekt report." if findings_section.nil?
+    total_text = findings_section.text[/Total: (\d[\d,]*)/, 1]
+    raise "Could not find 'Total: <number>' in the Findings section of the Detekt report." if total_text.nil?
+    findings_num = total_text.gsub(',', '').to_i
     return findings_num
 end
 
@@ -36,7 +28,9 @@ def extract_metrics_and_complexity(findings_num)
     message = "#Summary based on Detekt results run from Appcircle:"
     
     if metrics_heading || complexity_heading
-        metrics_items = metrics_heading.next_element.css('li').map(&:text) || []
+        metrics_list = metrics_heading&.next_element
+        raise "Could not find the 'Metrics' list in the Detekt report." if metrics_list.nil?
+        metrics_items = metrics_list.css('li').map(&:text) || []
 
         message+= "\n\n ## :bar_chart: Metrics:\n"
         metrics_items.each { |item| message+= "\n- #{item}" }
@@ -112,25 +106,43 @@ def change_status(status_warn_msg, status_state)
     end
 end
 
-if File.exist?(detekt_file_path)
-    findings_num = extract_total_findings()
-    if  findings_num > 0
-        puts "Finding Total: #{findings_num}"
-        status_warn_msg = "Some errors were returned from the detekt report for PR ##{$ac_pr_number}, the errors should be fixed."
-        puts status_warn_msg
-        warning_message = extract_metrics_and_complexity(findings_num)
-        status_state = "failed"
+if __FILE__ == $PROGRAM_NAME
+    $organization_name = get_env_variable('AC_AZURE_ORG_NAME')
+    $project_name = get_env_variable('AC_AZURE_PROJECT_NAME')
+    $repository = get_env_variable('AC_AZURE_REPO_NAME')
+    $base_url = get_env_variable('AC_AZURE_BASE_URL')
+    $azure_api_version = get_env_variable('AC_AZURE_API_VERSION')
+    azure_api_key = get_env_variable('AC_AZURE_API_KEY')
+    $basic_token = "Basic #{Base64.strict_encode64(":#{azure_api_key}")}"
 
-        add_comment_to_pr(warning_message)
-        change_status(status_warn_msg, status_state)
+    $ac_pr_number = get_env_variable('AC_PULL_NUMBER')
+    detekt_file_path = get_env_variable('AC_DETEKT_FILE_PATH')
+    ac_build_profile_id = get_env_variable('AC_BUILD_PROFILE_ID')
+    ac_domain_name = get_env_variable('AC_DOMAIN_NAME')
+    $ac_build_profile_url = "https://#{ac_domain_name}/build/detail/#{ac_build_profile_id}"
+    detekt_html = File.read(detekt_file_path)
+    $doc_detekt = Nokogiri::HTML::Document.parse(detekt_html)
+
+    if File.exist?(detekt_file_path)
+        findings_num = extract_total_findings()
+        if  findings_num > 0
+            puts "Finding Total: #{findings_num}"
+            status_warn_msg = "Some errors were returned from the detekt report for PR ##{$ac_pr_number}, the errors should be fixed."
+            puts status_warn_msg
+            warning_message = extract_metrics_and_complexity(findings_num)
+            status_state = "failed"
+
+            add_comment_to_pr(warning_message)
+            change_status(status_warn_msg, status_state)
+        else
+            puts "Finding Total: #{findings_num}."
+            warning_message = "PR #{$ac_pr_number} is ready to review! No warnings, No violation."
+            status_state = "successed"
+
+            add_comment_to_pr(warning_message)
+            change_status(warning_message, status_state)
+        end
     else
-        puts "Finding Total: #{findings_num}."
-        warning_message = "PR #{$ac_pr_number} is ready to review! No warnings, No violation."
-        status_state = "successed"
-
-        add_comment_to_pr(warning_message)
-        change_status(warning_message, status_state)
+        abort "Detekt results file not found for PR ##{$ac_pr_number}."
     end
-else
-    abort "Detekt results file not found for PR ##{$ac_pr_number}."
 end
