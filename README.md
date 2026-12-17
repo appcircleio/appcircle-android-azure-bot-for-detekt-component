@@ -12,3 +12,13 @@ Bot script that allows Detekt outputs to make changes to Azure DevOps Pull Reque
 - `AC_DETEKT_FILE_PATH`: Detekt File Path
 - `AC_DOMAIN_NAME`: Appcircle Domain Name
 - `AC_AZURE_API_VERSION`: Appcircle Domain Name. For example: `7.1`
+
+## Running tests
+
+Requires [RSpec](https://rspec.info) gem and Ruby standard library (Coverage). No Gemfile or Bundler needed. The tests do not need the `nokogiri` gem, a network connection or a real Detekt report.
+
+```bash
+ruby test/test_main.rb
+```
+
+A coverage report is printed at the end of each run.
